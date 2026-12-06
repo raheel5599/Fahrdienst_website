@@ -21,6 +21,23 @@ jobs:
           ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
           ssh -i ~/.ssh/deploy_key "fpadmin@$SSH_HOST" 'bash -se' <<'REMOTE'
           set -euo pipefail
+          docker exec tariq-fahrdienst-api node --input-type=module -e '
+            import {createProjectSettings} from "./project-settings.mjs";
+            const settings=createProjectSettings();
+            const central=await settings.getKey().catch(()=>null);
+            const legacy=process.env.GOOGLE_PLACES_API_KEY;
+            for (const [label,key] of [["central",central],["legacy",legacy]]) {
+              if(!key){console.log(label,"missing");continue;}
+              if(label==="legacy"&&key===central){console.log(label,"same credential");continue;}
+              try {
+                const r=await fetch("https://places.googleapis.com/v1/places:autocomplete",{
+                  method:"POST",headers:{"X-Goog-Api-Key":key,"X-Goog-FieldMask":"suggestions.placePrediction.placeId","Content-Type":"application/json"},
+                  body:JSON.stringify({input:"Ringstrasse Florstadt",includedRegionCodes:["de"]}),signal:AbortSignal.timeout(8000)
+                });
+                const d=await r.json(); console.log(label,r.status,d.error?.status??"", (d.error?.details??[]).map(x=>x.reason).filter(x=>/^[A-Z_]+$/.test(x)).join(","),d.suggestions?.length??0);
+              } catch {console.log(label,"upstream request failed");}
+            }
+          '
           frontend=tariq-frontend
           conf=/etc/nginx/conf.d/tariq-fahrdienst-app.conf
           stage=$(mktemp -d)
