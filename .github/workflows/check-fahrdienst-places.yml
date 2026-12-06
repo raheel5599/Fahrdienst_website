@@ -1,0 +1,34 @@
+name: Adresssuche der Fahrdienst-App prüfen
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/check-fahrdienst-places.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    steps:
+      - name: App und Backend auf Hetzner prüfen
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.HETZNER_SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.HETZNER_HOST }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key "fpadmin@$SSH_HOST" 'bash -se' <<'REMOTE'
+          docker exec tariq-frontend nginx -T 2>&1 | grep -E '^# configuration file|server_name|places|proxy_pass|include |root |listen '
+          docker inspect --format '{{range .Mounts}}{{println .Type .Source .Destination .RW}}{{end}}' tariq-frontend
+          docker exec tariq-fahrdienst-api node --input-type=module -e '
+            const base = "http://127.0.0.1:3000";
+            for(const path of ["/health", "/places/autocomplete?q=Ringstrasse%20Florstadt"]){
+              const response=await fetch(base+path,{signal:AbortSignal.timeout(9000)});
+              const data=await response.json();
+              console.log(path.split("?")[0],response.status,JSON.stringify({placesConfigured:data.placesConfigured,centralConfigured:data.centralConfigured,count:data.suggestions?.length,message:data.message}));
+            }
+          '
+          docker exec fahrschulpilot-caddy-1 sh -c 'wget -S -O /dev/null --header="Host: app.tariq-fahrdienst.de" "http://tariq-frontend/api/places/autocomplete?q=Ringstrasse%20Florstadt" 2>&1' | grep -Ei 'HTTP/|Content-Type:'
+          REMOTE
