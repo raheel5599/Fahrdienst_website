@@ -39,7 +39,7 @@ jobs:
           backup="$service-before-dak"
           image=tariq-itsg-transport:dak-fc78b83c
           network=fahrschulpilot_web
-          config_dir="$HOME/.tariq-itsg-dak-fc78b83c"
+          config_dir="$HOME/.tariq-itsg-dak-fc78b83c-ready"
           if docker inspect "$candidate" >/dev/null 2>&1 || docker inspect "$backup" >/dev/null 2>&1; then
             echo "Ein vorheriger DAK-Bereitstellungsstand ist vorhanden." >&2
             exit 1
@@ -49,9 +49,12 @@ jobs:
           test "$(docker inspect --format '{{range $name, $value := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$service")" = "$network"
           trap 'docker rm -f "$candidate" >/dev/null 2>&1 || true; rm -rf "$stage"' EXIT
           tar -xzf "$stage/code.tgz" -C "$stage"
-          docker build --quiet -f "$stage/tools/itsg-transport/Dockerfile" -t "$image" "$stage"
+          docker image inspect "$image" >/dev/null 2>&1 || docker build --quiet -f "$stage/tools/itsg-transport/Dockerfile" -t "$image" "$stage"
           umask 077
           mkdir -m 700 "$config_dir"
+          for file in sender.p7c PRIVATE-KEY.encrypted.pem key-passphrase recipient.pem; do
+            ln -s "/run/itsg-original/$file" "$config_dir/$file"
+          done
           install -m 600 "$stage/recipient-107436557.pem" "$config_dir/recipient-107436557.pem"
           docker exec "$service" node -e '
             const fs = require("node:fs");
@@ -66,9 +69,8 @@ jobs:
           ' > "$config_dir/transport.json"
           start() {
             docker run -d --name "$1" --user 1000:1000 --network "$network" --restart "$2" \
-              -v /var/lib/tariq-itsg:/run/itsg:ro \
-              -v "$config_dir/transport.json":/run/itsg/transport.json:ro \
-              -v "$config_dir/recipient-107436557.pem":/run/itsg/recipient-107436557.pem:ro "$image"
+              -v /var/lib/tariq-itsg:/run/itsg-original:ro \
+              -v "$config_dir":/run/itsg:ro "$image"
           }
           check() {
             for attempt in 1 2 3 4 5; do
@@ -79,6 +81,18 @@ jobs:
           }
           start "$candidate" no >/dev/null
           check "$candidate"
+          docker exec "$candidate" node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { loadIdentities, createTestPair } from "./tools/itsg-transport/pair.mjs";
+            const routes = loadIdentities("/run/itsg", JSON.parse(readFileSync("/run/itsg/transport.json","utf8")));
+            for (const [ik, identity] of routes) {
+              const logical = "SL" + identity.senderIk.slice(2, 8) + "S12";
+              const unb = ["UNB","UNOC:3",identity.senderIk,ik,"20261206:1200","00001","E",logical,"0"].join("+") + String.fromCharCode(39);
+              const pair = createTestPair({ text: unb, mode: "test", physicalName: "TSOL0001" }, identity, new Date());
+              if (pair.orderBytes.length !== 348 || !pair.payload.length) process.exit(1);
+            }
+            console.log("Signatur und Verschlüsselung mit beiden Annahmestellen geprüft.");
+          '
           docker rm -f "$candidate" >/dev/null
           docker stop "$service" >/dev/null
           if ! docker rename "$service" "$backup"; then docker start "$service" >/dev/null; exit 1; fi
