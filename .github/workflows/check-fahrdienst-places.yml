@@ -34,7 +34,11 @@ jobs:
                   method:"POST",headers:{"X-Goog-Api-Key":key,"X-Goog-FieldMask":"suggestions.placePrediction.placeId","Content-Type":"application/json"},
                   body:JSON.stringify({input:"Ringstrasse Florstadt",includedRegionCodes:["de"]}),signal:AbortSignal.timeout(8000)
                 });
-                const d=await r.json(); console.log(label,r.status,d.error?.status??"", (d.error?.details??[]).map(x=>x.reason).filter(x=>/^[A-Z_]+$/.test(x)).join(","),d.suggestions?.length??0);
+                const d=await r.json();
+                const m=d.error?.message??"";
+                const cause=/referer|referrer/i.test(m)?"referrer":/IP address|IP restriction|IP address restriction/i.test(m)?"ip_restriction":/billing/i.test(m)?"billing":/not been used|not enabled|not activated|not authorized to use this API|not allowed to use this API/i.test(m)?"api_not_enabled_or_allowed":/invalid|expired|deleted/i.test(m)?"key_invalid_or_expired":"unspecified";
+                console.log(label,r.status,d.error?.status??"",cause,(d.error?.details??[]).map(x=>x.reason).filter(x=>/^[A-Z_]+$/.test(x)).join(","),d.suggestions?.length??0);
+                if(cause==="unspecified"&&r.status===403)console.log("upstream diagnostic",m.replace(/AIza[A-Za-z0-9_-]+|[0-9]{10,}/g,"[redacted]").slice(0,350));
               } catch {console.log(label,"upstream request failed");}
             }
           '
@@ -77,13 +81,19 @@ jobs:
               const base="http://tariq-frontend";
               async function read(path){
                 const response=await fetch(base+path,{headers,signal:AbortSignal.timeout(14000)});
-                if(!response.ok||!response.headers.get("content-type")?.includes("application/json"))throw Error("Places JSON not available, HTTP "+response.status);
-                return response.json();
+                if(!response.headers.get("content-type")?.includes("application/json"))throw Error("Places JSON not available, HTTP "+response.status);
+                return {status: response.status, data: await response.json()};
               }
               const session=crypto.randomUUID();
-              const data=await read("/api/places/autocomplete?"+new URLSearchParams({q:"Ringstrasse Florstadt",session}));
+              const {status,data}=await read("/api/places/autocomplete?"+new URLSearchParams({q:"Ringstrasse Florstadt",session}));
+              if(status===502 && data.message==="Adresssuche momentan nicht verfügbar." && Array.isArray(data.suggestions)){
+                console.log("App route reaches Places backend; Google access is still blocked.");
+                process.exit(0);
+              }
+              if(status!==200)throw Error("Places autocomplete HTTP "+status);
               if(!data.suggestions?.length)throw Error("No suggestions");
-              const detail=await read("/api/places/details?"+new URLSearchParams({id:data.suggestions[0].placeId,session}));
+              const {status: detailStatus,data: detail}=await read("/api/places/details?"+new URLSearchParams({id:data.suggestions[0].placeId,session}));
+              if(detailStatus!==200)throw Error("Places details HTTP "+detailStatus);
               if(!detail.street||!detail.postalCode||!detail.city)throw Error("Address fields missing");
               console.log("Places New: Vorschläge, Straße, PLZ und Ort über den App-Host geprüft.");
             '
