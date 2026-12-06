@@ -1,4 +1,4 @@
-name: DAK-Testtransport auf Hetzner veröffentlichen
+name: BARMER-Testtransport auf Hetzner veröffentlichen
 on:
   push:
     branches: [main]
@@ -26,26 +26,26 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
-          printf '%s' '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' | base64 --decode | openssl x509 -inform DER -out recipient-107436557.pem
-          tar -czf /tmp/itsg-dak-code.tgz package.json package-lock.json tools/itsg-transport supabase/functions/_shared recipient-107436557.pem
-          remote_dir=$(ssh -i ~/.ssh/deploy_key "fpadmin@$SSH_HOST" 'mktemp -d /tmp/tariq-itsg-dak.XXXXXXXX')
+          printf '%s' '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' | base64 --decode | openssl x509 -inform DER -out recipient-104940005.pem
+          tar -czf /tmp/itsg-barmer-code.tgz package.json package-lock.json tools/itsg-transport supabase/functions/_shared recipient-104940005.pem
+          remote_dir=$(ssh -i ~/.ssh/deploy_key "fpadmin@$SSH_HOST" 'mktemp -d /tmp/tariq-itsg-barmer.XXXXXXXX')
           [[ "$remote_dir" =~ ^/tmp/tariq-itsg-dak\.[A-Za-z0-9]{8}$ ]]
-          scp -i ~/.ssh/deploy_key /tmp/itsg-dak-code.tgz "fpadmin@$SSH_HOST:$remote_dir/code.tgz"
+          scp -i ~/.ssh/deploy_key /tmp/itsg-barmer-code.tgz "fpadmin@$SSH_HOST:$remote_dir/code.tgz"
           ssh -i ~/.ssh/deploy_key "fpadmin@$SSH_HOST" "bash -se -- '$remote_dir'" <<'REMOTE'
           set -euo pipefail
           stage=$1
           service=tariq-itsg-transport
-          candidate="$service-dak-check"
-          backup="$service-before-dak"
+          candidate="$service-barmer-check"
+          backup="$service-before-barmer"
           image=tariq-itsg-transport:dak-fc78b83c
           network=fahrschulpilot_web
-          config_dir="$HOME/.tariq-itsg-dak-fc78b83c-ready"
+          config_dir="$HOME/.tariq-itsg-barmer-fc78b83c-ready"
           if docker inspect "$candidate" >/dev/null 2>&1 || docker inspect "$backup" >/dev/null 2>&1; then
-            echo "Ein vorheriger DAK-Bereitstellungsstand ist vorhanden." >&2
+            echo "Ein vorheriger BARMER-Bereitstellungsstand ist vorhanden." >&2
             exit 1
           fi
           test "$(docker inspect --format '{{.State.Running}} {{.Config.User}}' "$service")" = 'true 1000:1000'
-          test "$(docker inspect --format '{{range .Mounts}}{{println .Source .Destination .RW}}{{end}}' "$service")" = '/var/lib/tariq-itsg /run/itsg false'
+          test "$(docker inspect --format '{{range .Mounts}}{{println .Source .Destination .RW}}{{end}}' "$service" | sort)" = "$(printf '%s\n' '/var/lib/tariq-itsg /run/itsg-original false' "$HOME/.tariq-itsg-dak-fc78b83c-ready /run/itsg false" | sort)"
           test "$(docker inspect --format '{{range $name, $value := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$service")" = "$network"
           trap 'docker rm -f "$candidate" >/dev/null 2>&1 || true; rm -rf "$stage"' EXIT
           tar -xzf "$stage/code.tgz" -C "$stage"
@@ -55,21 +55,23 @@ jobs:
           for file in sender.p7c PRIVATE-KEY.encrypted.pem key-passphrase recipient.pem; do
             ln -s "/run/itsg-original/$file" "$config_dir/$file"
           done
-          install -m 600 "$stage/recipient-107436557.pem" "$config_dir/recipient-107436557.pem"
+          ln -s /run/itsg-dak/recipient-107436557.pem "$config_dir/recipient-107436557.pem"
+          install -m 600 "$stage/recipient-104940005.pem" "$config_dir/recipient-104940005.pem"
           docker exec "$service" node -e '
             const fs = require("node:fs");
             const config = JSON.parse(fs.readFileSync("/run/itsg/transport.json","utf8"));
-            if (config.senderIk !== "600637496" || config.recipientIk === "107436557" ||
-                config.recipients?.some(r => r.recipientIk === "107436557")) process.exit(1);
+            if (config.senderIk !== "600637496" || config.recipientIk === "104940005" ||
+                config.recipients?.some(r => r.recipientIk === "104940005")) process.exit(1);
             config.recipients = [...(config.recipients ?? []), {
-              recipientIk: "107436557", recipientPhysicalIk: "107436557",
-              recipientFingerprint: "dc5d1604b7f639e5a54959a395f37980997da33ad57cf254e44df1e550c7cc47"
+              recipientIk: "104940005", recipientPhysicalIk: "104940005",
+              recipientFingerprint: "b9725821c80300eb92612bfce008c6fcd6febd2dd010f8fd1db2321008cce953"
             }];
             process.stdout.write(JSON.stringify(config));
           ' > "$config_dir/transport.json"
           start() {
             docker run -d --name "$1" --user 1000:1000 --network "$network" --restart "$2" \
               -v /var/lib/tariq-itsg:/run/itsg-original:ro \
+              -v "$HOME/.tariq-itsg-dak-fc78b83c-ready":/run/itsg-dak:ro \
               -v "$config_dir":/run/itsg:ro "$image"
           }
           check() {
@@ -91,7 +93,7 @@ jobs:
               const pair = createTestPair({ text: unb, mode: "test", physicalName: "TSOL0001" }, identity, new Date());
               if (pair.orderBytes.length !== 348 || !pair.payload.length) process.exit(1);
             }
-            console.log("Signatur und Verschlüsselung mit beiden Annahmestellen geprüft.");
+            console.log("Signatur und Verschlüsselung mit allen eingerichteten Annahmestellen geprüft.");
           '
           docker rm -f "$candidate" >/dev/null
           docker stop "$service" >/dev/null
@@ -102,7 +104,7 @@ jobs:
             docker start "$service" >/dev/null
             exit 1
           fi
-          echo "DAK- und bestehende Annahmestelle geladen; Anmeldung wird verlangt."
+          echo "BARMER- und bestehende Annahmestelle geladen; Anmeldung wird verlangt."
           REMOTE
           test "$(curl -sS --max-time 15 -o /tmp/itsg-vpn-response -w '%{http_code}' -X POST https://app.tariq-fahrdienst.de/api/itsg/test/00000000-0000-4000-8000-000000000001)" = '403'
           grep -Fq 'Nur über TARIQ VPN erreichbar' /tmp/itsg-vpn-response
