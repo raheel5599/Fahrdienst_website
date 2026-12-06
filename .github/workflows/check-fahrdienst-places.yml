@@ -1,4 +1,4 @@
-name: Adresssuche der Fahrdienst-App prüfen
+name: Adresssuche der Fahrdienst-App einrichten
 on:
   push:
     branches: [main]
@@ -6,10 +6,10 @@ on:
 permissions:
   contents: read
 jobs:
-  diagnose:
+  deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: App und Backend auf Hetzner prüfen
+      - name: Places-Weiterleitung einrichten und testen
         env:
           SSH_PRIVATE_KEY: ${{ secrets.HETZNER_SSH_PRIVATE_KEY }}
           SSH_HOST: ${{ secrets.HETZNER_HOST }}
@@ -20,15 +20,68 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
           ssh -i ~/.ssh/deploy_key "fpadmin@$SSH_HOST" 'bash -se' <<'REMOTE'
-          docker exec tariq-frontend nginx -T 2>&1 | grep -E '^# configuration file|server_name|places|proxy_pass|include |root |listen '
-          docker inspect --format '{{range .Mounts}}{{println .Type .Source .Destination .RW}}{{end}}' tariq-frontend
-          docker exec tariq-fahrdienst-api node --input-type=module -e '
-            const base = "http://127.0.0.1:3000";
-            for(const path of ["/health", "/places/autocomplete?q=Ringstrasse%20Florstadt"]){
-              const response=await fetch(base+path,{signal:AbortSignal.timeout(9000)});
-              const data=await response.json();
-              console.log(path.split("?")[0],response.status,JSON.stringify({placesConfigured:data.placesConfigured,centralConfigured:data.centralConfigured,count:data.suggestions?.length,message:data.message}));
-            }
-          '
-          docker exec fahrschulpilot-caddy-1 sh -c 'wget -S -O /dev/null --header="Host: app.tariq-fahrdienst.de" "http://tariq-frontend/api/places/autocomplete?q=Ringstrasse%20Florstadt" 2>&1' | grep -Ei 'HTTP/|Content-Type:'
+          set -euo pipefail
+          frontend=tariq-frontend
+          conf=/etc/nginx/conf.d/tariq-fahrdienst-app.conf
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          docker cp "$frontend:$conf" "$stage/original"
+          python3 - "$stage/original" "$stage/new" <<'PY'
+          from pathlib import Path
+          import sys
+          original, target = map(Path, sys.argv[1:])
+          text = original.read_text()
+          anchor = 'server_name app.tariq-fahrdienst.de;'
+          marker = '# Fahrdienst Places API (New)'
+          if text.count(anchor) != 1:
+              raise SystemExit('Internal Fahrdienst vhost not found uniquely')
+          if marker not in text:
+              if '/api/places' in text or 'location /api/' in text:
+                  raise SystemExit('A Places route already exists; inspect before replacing.')
+              text = text.replace(anchor, anchor + '''
+              # Fahrdienst Places API (New)
+              location ~ ^/api/places/(autocomplete|details)$ {
+                  resolver 127.0.0.11 valid=15s ipv6=off;
+                  set $places_backend tariq-fahrdienst-api:3000;
+                  rewrite ^/api(/places/.*)$ $1 break;
+                  proxy_pass http://$places_backend;
+                  proxy_set_header Host $host;
+                  proxy_set_header X-Forwarded-For $http_x_forwarded_for;
+                  proxy_connect_timeout 4s;
+                  proxy_read_timeout 12s;
+                  add_header Cache-Control "no-store" always;
+              }
+          ''', 1)
+          target.write_text(text)
+          PY
+          verify() {
+            docker exec tariq-fahrdienst-api node --input-type=module -e '
+              const headers={Host:"app.tariq-fahrdienst.de"};
+              const base="http://tariq-frontend";
+              async function read(path){
+                const response=await fetch(base+path,{headers,signal:AbortSignal.timeout(14000)});
+                if(!response.ok||!response.headers.get("content-type")?.includes("application/json"))throw Error("Places JSON not available, HTTP "+response.status);
+                return response.json();
+              }
+              const session=crypto.randomUUID();
+              const data=await read("/api/places/autocomplete?"+new URLSearchParams({q:"Ringstrasse Florstadt",session}));
+              if(!data.suggestions?.length)throw Error("No suggestions");
+              const detail=await read("/api/places/details?"+new URLSearchParams({id:data.suggestions[0].placeId,session}));
+              if(!detail.street||!detail.postalCode||!detail.city)throw Error("Address fields missing");
+              console.log("Places New: Vorschläge, Straße, PLZ und Ort über den App-Host geprüft.");
+            '
+          }
+          if ! cmp -s "$stage/original" "$stage/new"; then
+            docker cp "$stage/new" "$frontend:$conf"
+            if ! docker exec "$frontend" nginx -t || ! docker exec "$frontend" nginx -s reload || ! verify; then
+              docker cp "$stage/original" "$frontend:$conf"
+              docker exec "$frontend" nginx -t
+              docker exec "$frontend" nginx -s reload
+              exit 1
+            fi
+          else
+            verify
+          fi
           REMOTE
+          test "$(curl -sS --max-time 15 -o /tmp/fahrdienst-places-vpn -w '%{http_code}' 'https://app.tariq-fahrdienst.de/api/places/autocomplete?q=Ringstrasse')" = '403'
+          grep -Fq 'Nur über TARIQ VPN erreichbar' /tmp/fahrdienst-places-vpn
