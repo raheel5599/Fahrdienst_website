@@ -1,15 +1,22 @@
-name: ITSG-Transport auf Hetzner prüfen
+name: DAK-Testtransport auf Hetzner veröffentlichen
 on:
   push:
     branches: [main]
     paths: ['.github/workflows/check-itsg-transport.yml']
 permissions:
   contents: read
+concurrency:
+  group: tariq-itsg-transport-production
+  cancel-in-progress: false
 jobs:
-  inspect:
+  deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Bestehenden Transportdienst prüfen
+      - uses: actions/checkout@v4
+        with:
+          repository: raheel5599/fahrdienstapp
+          ref: fc78b83ce1147710eb562ddc52d5a43cd7d93ebb
+      - name: Transportdienst prüfen und veröffentlichen
         env:
           SSH_PRIVATE_KEY: ${{ secrets.HETZNER_SSH_PRIVATE_KEY }}
           SSH_HOST: ${{ secrets.HETZNER_HOST }}
@@ -19,9 +26,69 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
-          ssh -i ~/.ssh/deploy_key "fpadmin@$SSH_HOST" 'bash -se' <<'REMOTE'
-          docker inspect --format 'running={{.State.Running}} user={{.Config.User}} restart={{.HostConfig.RestartPolicy.Name}}' tariq-itsg-transport
-          docker inspect --format '{{range .Mounts}}{{println .Type .Source .Destination .RW}}{{end}}' tariq-itsg-transport
-          docker inspect --format '{{range $name, $value := .NetworkSettings.Networks}}{{println $name}}{{end}}' tariq-itsg-transport
-          test -d /home/fpadmin/sites/tariq-fahrdienst-app
+          printf '%s' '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' | base64 --decode | openssl x509 -inform DER -out recipient-107436557.pem
+          tar -czf /tmp/itsg-dak-code.tgz package.json package-lock.json tools/itsg-transport supabase/functions/_shared recipient-107436557.pem
+          remote_dir=$(ssh -i ~/.ssh/deploy_key "fpadmin@$SSH_HOST" 'mktemp -d /tmp/tariq-itsg-dak.XXXXXXXX')
+          [[ "$remote_dir" =~ ^/tmp/tariq-itsg-dak\.[A-Za-z0-9]{8}$ ]]
+          scp -i ~/.ssh/deploy_key /tmp/itsg-dak-code.tgz "fpadmin@$SSH_HOST:$remote_dir/code.tgz"
+          ssh -i ~/.ssh/deploy_key "fpadmin@$SSH_HOST" "bash -se -- '$remote_dir'" <<'REMOTE'
+          set -euo pipefail
+          stage=$1
+          service=tariq-itsg-transport
+          candidate="$service-dak-check"
+          backup="$service-before-dak"
+          image=tariq-itsg-transport:dak-fc78b83c
+          network=fahrschulpilot_web
+          config_dir="$HOME/.tariq-itsg-dak-fc78b83c"
+          if docker inspect "$candidate" >/dev/null 2>&1 || docker inspect "$backup" >/dev/null 2>&1; then
+            echo "Ein vorheriger DAK-Bereitstellungsstand ist vorhanden." >&2
+            exit 1
+          fi
+          test "$(docker inspect --format '{{.State.Running}} {{.Config.User}}' "$service")" = 'true 1000:1000'
+          test "$(docker inspect --format '{{range .Mounts}}{{println .Source .Destination .RW}}{{end}}' "$service")" = '/var/lib/tariq-itsg /run/itsg false'
+          test "$(docker inspect --format '{{range $name, $value := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$service")" = "$network"
+          trap 'docker rm -f "$candidate" >/dev/null 2>&1 || true; rm -rf "$stage"' EXIT
+          tar -xzf "$stage/code.tgz" -C "$stage"
+          docker build --quiet -f "$stage/tools/itsg-transport/Dockerfile" -t "$image" "$stage"
+          umask 077
+          mkdir -m 700 "$config_dir"
+          install -m 600 "$stage/recipient-107436557.pem" "$config_dir/recipient-107436557.pem"
+          docker exec "$service" node -e '
+            const fs = require("node:fs");
+            const config = JSON.parse(fs.readFileSync("/run/itsg/transport.json","utf8"));
+            if (config.senderIk !== "600637496" || config.recipientIk === "107436557" ||
+                config.recipients?.some(r => r.recipientIk === "107436557")) process.exit(1);
+            config.recipients = [...(config.recipients ?? []), {
+              recipientIk: "107436557", recipientPhysicalIk: "107436557",
+              recipientFingerprint: "dc5d1604b7f639e5a54959a395f37980997da33ad57cf254e44df1e550c7cc47"
+            }];
+            process.stdout.write(JSON.stringify(config));
+          ' > "$config_dir/transport.json"
+          start() {
+            docker run -d --name "$1" --user 1000:1000 --network "$network" --restart "$2" \
+              -v /var/lib/tariq-itsg:/run/itsg:ro \
+              -v "$config_dir/transport.json":/run/itsg/transport.json:ro \
+              -v "$config_dir/recipient-107436557.pem":/run/itsg/recipient-107436557.pem:ro "$image"
+          }
+          check() {
+            for attempt in 1 2 3 4 5; do
+              if docker exec "$1" node -e 'fetch("http://127.0.0.1:8080/api/itsg/test/00000000-0000-4000-8000-000000000001",{method:"POST"}).then(r=>process.exit(r.status===401?0:1))' >/dev/null 2>&1; then return; fi
+              sleep 2
+            done
+            return 1
+          }
+          start "$candidate" no >/dev/null
+          check "$candidate"
+          docker rm -f "$candidate" >/dev/null
+          docker stop "$service" >/dev/null
+          if ! docker rename "$service" "$backup"; then docker start "$service" >/dev/null; exit 1; fi
+          if ! start "$service" unless-stopped >/dev/null || ! check "$service"; then
+            docker rm -f "$service" >/dev/null 2>&1 || true
+            docker rename "$backup" "$service"
+            docker start "$service" >/dev/null
+            exit 1
+          fi
+          echo "DAK- und bestehende Annahmestelle geladen; Anmeldung wird verlangt."
           REMOTE
+          test "$(curl -sS --max-time 15 -o /tmp/itsg-vpn-response -w '%{http_code}' -X POST https://app.tariq-fahrdienst.de/api/itsg/test/00000000-0000-4000-8000-000000000001)" = '403'
+          grep -Fq 'Nur über TARIQ VPN erreichbar' /tmp/itsg-vpn-response
