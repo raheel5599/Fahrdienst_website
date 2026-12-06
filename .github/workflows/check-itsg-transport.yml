@@ -45,7 +45,7 @@ jobs:
             exit 1
           fi
           test "$(docker inspect --format '{{.State.Running}} {{.Config.User}}' "$service")" = 'true 1000:1000'
-          test "$(docker inspect --format '{{range .Mounts}}{{println .Source .Destination .RW}}{{end}}' "$service" | sort)" = "$(printf '%s\n' '/var/lib/tariq-itsg /run/itsg-original false' "$HOME/.tariq-itsg-dak-fc78b83c-ready /run/itsg false" | sort)"
+          test "$(docker inspect --format '{{range .Mounts}}{{println .Source .Destination .RW}}{{end}}' "$service" | sed '/^$/d' | sort)" = "$(printf '%s\n' '/var/lib/tariq-itsg /run/itsg-original false' "$HOME/.tariq-itsg-dak-fc78b83c-ready /run/itsg false" | sort)" || { echo "ITSG mount layout differs"; docker inspect --format '{{range .Mounts}}{{println .Source .Destination .RW}}{{end}}' "$service"; exit 1; }
           test "$(docker inspect --format '{{range $name, $value := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$service")" = "$network"
           trap 'docker rm -f "$candidate" >/dev/null 2>&1 || true; rm -rf "$stage"' EXIT
           tar -xzf "$stage/code.tgz" -C "$stage"
