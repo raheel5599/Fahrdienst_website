@@ -1,0 +1,27 @@
+name: ITSG-Transport auf Hetzner prüfen
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/check-itsg-transport.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Bestehenden Transportdienst prüfen
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.HETZNER_SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.HETZNER_HOST }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key "fpadmin@$SSH_HOST" 'bash -se' <<'REMOTE'
+          docker inspect --format 'running={{.State.Running}} user={{.Config.User}} restart={{.HostConfig.RestartPolicy.Name}}' tariq-itsg-transport
+          docker inspect --format '{{range .Mounts}}{{println .Type .Source .Destination .RW}}{{end}}' tariq-itsg-transport
+          docker inspect --format '{{range $name, $value := .NetworkSettings.Networks}}{{println $name}}{{end}}' tariq-itsg-transport
+          test -d /home/fpadmin/sites/tariq-fahrdienst-app
+          REMOTE
