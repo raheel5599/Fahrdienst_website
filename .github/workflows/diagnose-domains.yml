@@ -18,83 +18,28 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
-      - name: Öffentlichen App-Zugriff veröffentlichen
+      - name: Domains und Caddy prüfen
         env:
           SSH_HOST: ${{ secrets.HETZNER_HOST }}
         run: |
-          ssh -i ~/.ssh/deploy_key "fpadmin@${SSH_HOST}" 'bash -s' <<'REMOTE'
-          set -euo pipefail
-          c=fahrschulpilot-caddy-1
-          p=/opt/fahrschulpilot/deployment/hetzner/Caddyfile
-          temp=$(mktemp)
-          trap 'rm -f -- "$temp"' EXIT
-          test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/etc/caddy/Caddyfile"}}{{.Source}}{{end}}{{end}}' "$c")" = "$p"
-          test -w "$p"
-          python3 - "$p" "$temp" <<'PY'
-          from pathlib import Path
-          import sys
-          path, candidate = map(Path, sys.argv[1:])
-          source = path.read_text()
-          fahren = """  @fahrdienstVpn remote_ip 10.30.0.0/24
-            handle @fahrdienstVpn {
-              handle /api/itsg/test/* {
-                reverse_proxy tariq-itsg-transport:8080
-              }
-              handle {
-                reverse_proxy tariq-frontend:80
-              }
-            }
-            handle {
-              respond "Nur über TARIQ VPN erreichbar" 403
-            }
-          """
-          living = """app.tariq-living.de {
-              @livingVPN remote_ip 10.30.0.0/24
-              handle @livingVPN {
-                  reverse_proxy tariq-websites:80
-              }
-              handle {
-                  respond "Nur über TARIQ VPN erreichbar" 403
-              }
-          }"""
-          if source.count(fahren) != 1 or source.count(living) != 1:
-              sys.exit("VPN-Regeln weichen vom geprüften Stand ab.")
-          candidate.write_text(source.replace(fahren,"""  handle /api/itsg/test/* {
-            reverse_proxy tariq-itsg-transport:8080
-            }
-            handle {
-            reverse_proxy tariq-frontend:80
-            }
-          """,1).replace(living,"app.tariq-living.de {\n  reverse_proxy tariq-websites:80\n}",1))
-          PY
-          docker exec -i "$c" caddy validate --config - --adapter caddyfile < "$temp"
-          backup="$p.before-public-apps-$(date -u +%Y%m%d-%H%M%S).bak"
-          cp -p -- "$p" "$backup"
-          rollback() {
-            if [[ ${changed:-0} == 1 ]]; then
-              cat "$backup" > "$p"
-              docker restart "$c" >/dev/null
-            fi
-            rm -f -- "$temp"
-          }
-          changed=1
-          trap rollback EXIT
-          cat "$temp" > "$p"
-          docker restart "$c" >/dev/null
-          probe() {
-            local code
-            code=$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' --resolve "app.tariq-fahrdienst.de:443:127.0.0.1" https://app.tariq-fahrdienst.de/) && test "$code" = 200 || return 1
-            code=$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' --resolve "app.tariq-living.de:443:127.0.0.1" https://app.tariq-living.de/) && test "$code" = 200 || return 1
-            code=$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' --resolve "app.tariq-fahrdienst.de:443:127.0.0.1" -X POST 'https://app.tariq-fahrdienst.de/api/itsg/test/00000000-0000-4000-8000-000000000001/send-status') && test "$code" = 401
-          }
-          for n in 1 2 3 4 5; do
-            if probe; then
-              changed=0
-              echo "Fahrdienst und Living HTTP 200. ITSG ohne Anmeldung HTTP 401."
-              echo "Caddy-Sicherung: $backup"
-              exit 0
-            fi
-            sleep 2
-          done
-          exit 1
-          REMOTE
+          ssh -i ~/.ssh/deploy_key "fpadmin@${SSH_HOST}" '
+            set +e
+            echo "=== DNS ==="
+            getent ahostsv4 tariq-fahrdienst.de
+            getent ahostsv4 www.tariq-fahrdienst.de
+            getent ahostsv4 tariq-taxizentrale.de
+            getent ahostsv4 www.tariq-taxizentrale.de
+            getent ahostsv4 tariq-fahrschule.de
+            getent ahostsv4 www.tariq-fahrschule.de
+            echo "=== CONTAINERS ==="
+            docker ps --format "table {{.Names}}\t{{.Status}}"
+            echo "=== CADDY LOGS ==="
+            cd /opt/fahrschulpilot/deployment/hetzner
+            docker compose -f compose.production.yml logs --tail=120 caddy
+            echo "=== CURL HTTP/HTTPS ==="
+            for d in tariq-fahrdienst.de www.tariq-fahrdienst.de tariq-taxizentrale.de www.tariq-taxizentrale.de tariq-fahrschule.de www.tariq-fahrschule.de; do
+              echo "--- $d"
+              curl -I -L --max-time 8 "http://$d" 2>&1 | head -n 8
+              curl -I -L --max-time 8 "https://$d" 2>&1 | head -n 12
+            done
+          '
