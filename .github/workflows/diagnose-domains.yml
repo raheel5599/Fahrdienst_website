@@ -18,19 +18,21 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
-      - name: VPN-Regeln und Caddy-Modus erfassen
+      - name: Betroffene App-Routen prüfen
         env:
           SSH_HOST: ${{ secrets.HETZNER_HOST }}
         run: |
           ssh -i ~/.ssh/deploy_key "fpadmin@${SSH_HOST}" 'bash -s' <<'REMOTE'
           set -euo pipefail
-          caddy=fahrschulpilot-caddy-1
-          docker inspect --format '{{range .Mounts}}{{if eq .Destination "/etc/caddy/Caddyfile"}}{{.Source}}{{end}}{{end}}' "$caddy"
-          docker exec "$caddy" cat /etc/caddy/Caddyfile | python3 -c '
-          import re, sys
-          for line in sys.stdin:
-              if (re.match(r"^\S.*\{\s*$",line)
-                  or re.search(r"^\s*(?:@\w+\s+|not\s+)?(?:remote_ip|client_ip|respond|handle|handle_path|route|reverse_proxy|import|admin)(?:\s|$)",line)):
-                  print(line.rstrip())
-          '
+          c=fahrschulpilot-caddy-1
+          p=/opt/fahrschulpilot/deployment/hetzner/Caddyfile
+          stat -c '%U %G %a' "$p"
+          if test -w "$p"; then echo Caddyfile-writable; fi
+          docker exec "$c" cat /etc/caddy/Caddyfile | awk '/^app.tariq-(fahrdienst|living)\.de \{$/{show=1} show{print} /^\}$/ {show=0}'
+          for upstream in 'app.tariq-fahrdienst.de tariq-frontend' 'app.tariq-living.de tariq-websites'; do
+            read -r domain target <<<"$upstream"
+            echo "Prüfe $domain"
+            docker exec "$c" wget -T 8 -qO- --header "Host: $domain" "http://$target/" | head -c 700 || true
+            echo
+          done
           REMOTE
