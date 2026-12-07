@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: raheel5599/fahrdienstapp
-          ref: ${{ inputs.app_ref || '13eff17fe3df0c7a577065775ea9a73c0b87febd' }}
+          ref: ${{ inputs.app_ref || 'e771d37115657f7492ced81c51294e3e96ff1aaf' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
