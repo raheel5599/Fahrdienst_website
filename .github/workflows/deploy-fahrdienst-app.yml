@@ -42,7 +42,8 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
-      - name: ITSG-Testversand auf Hetzner veröffentlichen
+      - name: ITSG-Dienst auf Hetzner veröffentlichen
+        if: github.event_name == 'workflow_dispatch'
         env:
           SSH_HOST: ${{ secrets.HETZNER_HOST }}
         run: |
@@ -62,31 +63,22 @@ jobs:
           SSH_HOST: ${{ secrets.HETZNER_HOST }}
         run: |
           set -euo pipefail
-          check_vpn() {
-            local response status attempt
+          check_public_app() {
+            local status attempt
             local url=${1:-https://app.tariq-fahrdienst.de/}
             local method=${2:-GET}
-            response=$(mktemp)
+            local expected=${3:-200}
             for attempt in 1 2 3; do
-              if status=$(curl --silent --show-error --max-time 15 --output "$response" --write-out '%{http_code}' --request "$method" "$url"); then
-                if [[ "$status" == 403 ]] && grep -Fq 'Nur über TARIQ VPN erreichbar' "$response"; then
-                  rm -f "$response"
-                  return 0
-                fi
-                echo "VPN-Prüfung, Versuch $attempt: HTTP $status, erwartete Sperrseite nicht bestätigt." >&2
-                case "$status" in
-                  2??|3??|403) break ;;
-                esac
-              else
-                echo "VPN-Prüfung, Versuch $attempt: Verbindungsfehler (HTTP ${status:-000})." >&2
+              if status=$(curl --silent --show-error --max-time 15 --output /dev/null --write-out '%{http_code}' --request "$method" "$url") && [[ "$status" == "$expected" ]]; then
+                return 0
               fi
+              echo "HTTPS-Prüfung, Versuch $attempt: HTTP ${status:-000}, erwartet $expected." >&2
               if [[ "$attempt" != 3 ]]; then sleep 3; fi
             done
-            rm -f "$response"
             return 1
           }
-          check_vpn
-          check_vpn https://app.tariq-fahrdienst.de/api/itsg/test/00000000-0000-4000-8000-000000000001 POST
+          check_public_app
+          check_public_app https://app.tariq-fahrdienst.de/api/itsg/test/00000000-0000-4000-8000-000000000001/send-status POST 401
           JS_ASSET=$(node -e 'const fs=require("fs");console.log(fs.readFileSync("dist/index.html","utf8").match(/src="([^"]+[.]js)"/)[1])')
           [[ "$JS_ASSET" =~ ^/assets/index-[A-Za-z0-9_-]+[.]js$ ]]
           JS_HASH=$(sha256sum "dist$JS_ASSET" | cut -d ' ' -f 1)
@@ -95,6 +87,6 @@ jobs:
           tar -czf /tmp/tariq-fahrdienst-app-dist.tar.gz -C dist .
           scp -i ~/.ssh/deploy_key /tmp/tariq-fahrdienst-app-dist.tar.gz "fpadmin@$SSH_HOST:/tmp/tariq-fahrdienst-app-dist.tar.gz"
           ssh -i ~/.ssh/deploy_key "fpadmin@$SSH_HOST" "bash -s -- '$JS_ASSET' '$JS_HASH'" < scripts/deploy-hetzner.sh
-          check_vpn
-          check_vpn https://app.tariq-fahrdienst.de/api/itsg/test/00000000-0000-4000-8000-000000000001 POST
-          echo 'VPN-Sperre von außen bestätigt.'
+          check_public_app
+          check_public_app https://app.tariq-fahrdienst.de/api/itsg/test/00000000-0000-4000-8000-000000000001/send-status POST 401
+          echo 'App öffentlich erreichbar. ITSG verlangt Anmeldung.'
