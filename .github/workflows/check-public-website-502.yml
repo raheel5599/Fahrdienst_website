@@ -33,10 +33,14 @@ jobs:
           for host in tariq-fahrdienst.de tariq-taxizentrale.de app.tariq-fahrdienst.de; do
             for path in / /api/health; do
               curl -sS --resolve "$host:443:127.0.0.1" --max-time 8 -o /dev/null -w "Origin $host$path HTTP %{http_code}\n" "https://$host$path"
-              docker exec "$proxy" wget -T 6 -S -O /dev/null --header "Host: $host" "http://tariq-frontend$path" 2>&1 | rg 'HTTP/|Connection refused|bad address|failed'
+              docker exec "$proxy" wget -T 6 -S -O /dev/null --header "Host: $host" "http://tariq-frontend$path" 2>&1 | grep -E 'HTTP/|Connection refused|bad address|failed'
             done
           done
-          docker inspect --format '{{.Name}} {{.State.Status}} {{range $n,$v := .NetworkSettings.Networks}}{{$n}} {{end}}' "$proxy" tariq-frontend tariq-fahrdienst-api tariq-fahrdienst-app
+          docker inspect --format '{{.Name}} {{.State.Status}} {{range $n,$v := .NetworkSettings.Networks}}{{$n}} {{end}}' "$proxy" tariq-frontend tariq-fahrdienst-api tariq-fahrdienst-app tariq-fahrdienst-site tariq-taxizentrale-site
+          for upstream in tariq-fahrdienst-site tariq-taxizentrale-site; do
+            echo "Docker upstream $upstream"
+            docker exec "$proxy" wget -T 6 -S -O /dev/null "http://$upstream/" 2>&1 | head -8
+          done
           docker exec "$proxy" caddy adapt --config /etc/caddy/Caddyfile 2>/dev/null | python3 -c '
           import json,sys
           names={"tariq-fahrdienst.de","tariq-taxizentrale.de","app.tariq-fahrdienst.de"}
