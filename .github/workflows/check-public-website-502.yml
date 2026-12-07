@@ -1,0 +1,68 @@
+name: Trace public website 502
+on:
+  push:
+    branches: [diagnose/public-website-502]
+    paths: ['.github/workflows/check-public-website-502.yml']
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trace public ingress
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.HETZNER_SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.HETZNER_HOST }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          for host in tariq-fahrdienst.de tariq-taxizentrale.de app.tariq-fahrdienst.de; do
+            echo "DNS and public HTTPS for $host"
+            getent ahosts "$host" | awk '{ print $1 }' | sort -u
+            for path in / /api/health; do
+              curl -sS -o /dev/null --max-time 8 -w "$path HTTP %{http_code} via %{remote_ip}\n" "https://$host$path" || true
+            done
+          done
+          ssh -i ~/.ssh/deploy_key "fpadmin@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set +e
+          proxy=fahrschulpilot-caddy-1
+          for host in tariq-fahrdienst.de tariq-taxizentrale.de app.tariq-fahrdienst.de; do
+            for path in / /api/health; do
+              curl -sS --resolve "$host:443:127.0.0.1" --max-time 8 -o /dev/null -w "Origin $host$path HTTP %{http_code}\n" "https://$host$path"
+              docker exec "$proxy" wget -T 6 -S -O /dev/null --header "Host: $host" "http://tariq-frontend$path" 2>&1 | rg 'HTTP/|Connection refused|bad address|failed'
+            done
+          done
+          docker inspect --format '{{.Name}} {{.State.Status}} {{range $n,$v := .NetworkSettings.Networks}}{{$n}} {{end}}' "$proxy" tariq-frontend tariq-fahrdienst-api tariq-fahrdienst-app
+          docker exec "$proxy" caddy adapt --config /etc/caddy/Caddyfile 2>/dev/null | python3 -c '
+          import json,sys
+          names={"tariq-fahrdienst.de","tariq-taxizentrale.de","app.tariq-fahrdienst.de"}
+          def walk(value):
+              if isinstance(value, dict):
+                  if value.get("handler") == "reverse_proxy":
+                      yield from (x.get("dial") for x in value.get("upstreams", []))
+                  for item in value.values():
+                      yield from walk(item)
+              if isinstance(value, list):
+                  for item in value:
+                      yield from walk(item)
+          for server in json.load(sys.stdin)["apps"]["http"]["servers"].values():
+              for route in server.get("routes", []):
+                  for matcher in route.get("match", []):
+                      for host in set(matcher.get("host", [])) & names:
+                          print(host, list(walk(route)))
+          '
+          docker logs --since 3h "$proxy" 2>&1 | python3 -c '
+          import sys,json
+          names={"tariq-fahrdienst.de","tariq-taxizentrale.de"}
+          for line in sys.stdin:
+              try: log=json.loads(line)
+              except ValueError: continue
+              req=log.get("request", {})
+              if req.get("host") in names and log.get("status", 0)>=500:
+                  print(log.get("ts"),req.get("host"),log.get("status"),log.get("msg"))
+          ' | tail -25
+          REMOTE
