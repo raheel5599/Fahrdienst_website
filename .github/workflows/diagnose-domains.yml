@@ -48,8 +48,6 @@ jobs:
               respond "Nur über TARIQ VPN erreichbar" 403
             }
           """
-          fahren = fahren.splitlines()
-          fahren = "\n".join([fahren[0], *(line[2:] for line in fahren[1:])]) + "\n"
           living = """app.tariq-living.de {
               @livingVPN remote_ip 10.30.0.0/24
               handle @livingVPN {
