@@ -1,0 +1,90 @@
+name: Kassenrückmeldungen im Postfach prüfen
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/check-dta-feedback.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tariq-fahrdienst-app-production
+  cancel-in-progress: false
+jobs:
+  feedback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: raheel5599/fahrdienstapp
+          ref: 557630a13b791dd63dd72a0ad8c5501847e832ab
+      - name: Zuordnungstests
+        run: python3 tests/dtaFeedback.test.py
+      - name: Vorhandene Rückmeldungen lesend abgleichen
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.HETZNER_SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.HETZNER_HOST }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          {
+            cat tools/itsg-transport/feedback.py
+            cat <<'PY'
+          import imaplib
+          import os
+          import ssl
+          import uuid
+          from collections import Counter
+          from pathlib import Path
+
+          def verify():
+              routes = {
+                  "105313145": "da@dta.aok.de",
+                  "105810615": "da@dta.aok.de",
+                  "107436557": "inbox@tp5.arz-emmendingen.de",
+                  "661430035": "edi302@iqvia-hss.de",
+                  "104593971": "le-ek@bitmarck-daten.de",
+                  "104940005": "dav-le@vdek-dav.de",
+              }
+              attempts = {}
+              deliveries = []
+              root = Path(os.environ["ITSG_STORAGE_DIRECTORY"])
+              for recipient_ik, email in routes.items():
+                  for marker in (root / recipient_ik).glob("*/smtp-attempt"):
+                      folder = marker.parent
+                      try:
+                          export_id = str(uuid.UUID(folder.name))
+                      except ValueError:
+                          continue
+                      files = [p.name for p in folder.iterdir() if re.fullmatch(r"[TE]SOL0\d{3}", p.name)]
+                      if len(files) != 1:
+                          continue
+                      name = files[0]
+                      key = recipient_ik, name
+                      attempts[key] = attempts.get(key, 0) + 1
+                      if (folder / "smtp-accepted").is_file():
+                          since = marker.read_text().strip()
+                          deliveries.append((datetime.fromisoformat(since), export_id, recipient_ik, email, name, since))
+              count = Counter()
+              password = Path(os.environ["ITSG_MAIL_PASSWORD_FILE"]).read_text().rstrip("\r\n")
+              with imaplib.IMAP4_SSL("imap.ionos.de", 993, ssl_context=ssl.create_default_context(), timeout=12) as mailbox:
+                  mailbox.login("abrechnung@taxi5599.de", password)
+                  if mailbox.select("INBOX", readonly=True)[0] != "OK":
+                      raise RuntimeError("INBOX")
+                  print("IONOS IMAP: OK (lesend)", flush=True)
+                  for _, export_id, ik, email, name, since in sorted(deliveries, reverse=True)[:12]:
+                      status = read_feedback(mailbox, export_id, email, name, ik, since, attempts[(ik, name)] == 1)["status"]
+                      count[status] += 1
+              print("Geprüfte App-Sendungen:", sum(count.values()))
+              for status in ("received", "accepted", "rejected", "pending", "review"):
+                  print(status + ":", count[status])
+          try:
+              verify()
+          except Exception as error:
+              print("Abgleich fehlgeschlagen:", type(error).__name__)
+              raise SystemExit(1) from None
+          PY
+          } | ssh -i ~/.ssh/deploy_key "fpadmin@$SSH_HOST" 'docker exec -i tariq-itsg-transport python3 -'
