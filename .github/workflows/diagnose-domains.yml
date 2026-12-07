@@ -18,28 +18,19 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
-      - name: Domains und Caddy prüfen
+      - name: VPN-Regeln und Caddy-Modus erfassen
         env:
           SSH_HOST: ${{ secrets.HETZNER_HOST }}
         run: |
-          ssh -i ~/.ssh/deploy_key "fpadmin@${SSH_HOST}" '
-            set +e
-            echo "=== DNS ==="
-            getent ahostsv4 tariq-fahrdienst.de
-            getent ahostsv4 www.tariq-fahrdienst.de
-            getent ahostsv4 tariq-taxizentrale.de
-            getent ahostsv4 www.tariq-taxizentrale.de
-            getent ahostsv4 tariq-fahrschule.de
-            getent ahostsv4 www.tariq-fahrschule.de
-            echo "=== CONTAINERS ==="
-            docker ps --format "table {{.Names}}\t{{.Status}}"
-            echo "=== CADDY LOGS ==="
-            cd /opt/fahrschulpilot/deployment/hetzner
-            docker compose -f compose.production.yml logs --tail=120 caddy
-            echo "=== CURL HTTP/HTTPS ==="
-            for d in tariq-fahrdienst.de www.tariq-fahrdienst.de tariq-taxizentrale.de www.tariq-taxizentrale.de tariq-fahrschule.de www.tariq-fahrschule.de; do
-              echo "--- $d"
-              curl -I -L --max-time 8 "http://$d" 2>&1 | head -n 8
-              curl -I -L --max-time 8 "https://$d" 2>&1 | head -n 12
-            done
+          ssh -i ~/.ssh/deploy_key "fpadmin@${SSH_HOST}" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          caddy=fahrschulpilot-caddy-1
+          docker inspect --format '{{range .Mounts}}{{if eq .Destination "/etc/caddy/Caddyfile"}}{{.Source}}{{end}}{{end}}' "$caddy"
+          docker exec "$caddy" cat /etc/caddy/Caddyfile | python3 -c '
+          import re, sys
+          for line in sys.stdin:
+              if (re.match(r"^\S.*\{\s*$",line)
+                  or re.search(r"^\s*(?:@\w+\s+|not\s+)?(?:remote_ip|client_ip|respond|handle|handle_path|route|reverse_proxy|import|admin)(?:\s|$)",line)):
+                  print(line.rstrip())
           '
+          REMOTE
