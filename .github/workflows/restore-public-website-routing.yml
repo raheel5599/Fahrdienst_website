@@ -1,0 +1,114 @@
+name: Restore public website routing
+on:
+  push:
+    branches: [diagnose/public-website-502]
+    paths: ['.github/workflows/restore-public-website-routing.yml']
+permissions:
+  contents: read
+concurrency:
+  group: tariq-fahrdienst-app-production
+  cancel-in-progress: false
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate, restore and verify the Caddy routes
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.HETZNER_SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.HETZNER_HOST }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key "fpadmin@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          proxy=fahrschulpilot-caddy-1
+          config=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/etc/caddy/Caddyfile"}}{{.Source}}{{end}}{{end}}' "$proxy")
+          test "$config" = /opt/fahrschulpilot/deployment/hetzner/Caddyfile
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          admin=()
+          if ! test -r "$config" || ! test -w "$config" || ! test -w "$(dirname "$config")"; then
+            sudo -n true
+            admin=(sudo -n)
+          fi
+          "${admin[@]}" cat "$config" > "$temp/old"
+          python3 - "$temp/old" "$temp/new" <<'PY'
+          import pathlib,re,sys
+
+          source, destination = map(pathlib.Path, sys.argv[1:])
+          text = source.read_bytes().decode("utf-8")
+          for host in ("tariq-fahrdienst", "tariq-taxizentrale"):
+              block_pattern = re.compile(r"(?m)^[^#\s{}][^\n{}]*\b"+host+r"\.de\b[^\n{}]*\{[^\n]*\n[\s\S]*?^\}")
+              matches = [m for m in block_pattern.finditer(text)
+                         if re.search(r"(?<![\w.-])"+host+r"\.de(?![\w.-])", m[0].split("{", 1)[0])]
+              if len(matches) != 1:
+                  raise SystemExit(f"Unexpected Caddy site structure for {host}")
+              block = matches[0]
+              old = re.compile(r"(?m)^(\s*reverse_proxy[ \t]+)"+host+r"-site:80(?=[ \t]*(?:\{|#|$))")
+              replacement, count = old.subn(r"\g<1>tariq-frontend:80", block[0])
+              if not count and re.search(r"(?m)^\s*reverse_proxy[ \t]+tariq-frontend:80\b", block[0]):
+                  continue
+              if count != 1:
+                  raise SystemExit(f"Unexpected upstream configuration for {host}")
+              text = text[:block.start()] + replacement + text[block.end():]
+          destination.write_bytes(text.encode("utf-8"))
+          PY
+          healthy() {
+            local host path
+            for host in tariq-fahrdienst.de tariq-taxizentrale.de app.tariq-fahrdienst.de; do
+              for path in / /api/health; do
+                status=$(curl --silent --show-error --max-time 6 --resolve "$host:443:127.0.0.1" \
+                  -o /dev/null -w '%{http_code}' "https://$host$path") || return 1
+                test "$status" = 200 || return 1
+              done
+            done
+          }
+          if cmp -s "$temp/old" "$temp/new"; then
+            healthy
+            echo "Both routes already point to the working frontend."
+            exit 0
+          fi
+          for host in tariq-fahrdienst.de tariq-taxizentrale.de; do
+            for path in / /api/health; do
+              docker exec "$proxy" wget -T 6 -qO /dev/null --header "Host: $host" "http://tariq-frontend$path"
+            done
+          done
+          docker exec -i -w /etc/caddy "$proxy" caddy validate --config - --adapter caddyfile < "$temp/new" >/dev/null 2>&1
+          "${admin[@]}" cmp -s "$config" "$temp/old"
+          backup="$config.public-routing-$(date -u +%Y%m%d-%H%M%S).bak"
+          "${admin[@]}" cp -p "$config" "$backup"
+          apply() {
+            docker exec "$proxy" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 ||
+              docker restart "$proxy" >/dev/null
+          }
+          rollback() {
+            "${admin[@]}" tee "$config" < "$backup" >/dev/null
+            apply
+            echo "The previous configuration was restored." >&2
+          }
+          if ! "${admin[@]}" tee "$config" < "$temp/new" >/dev/null || ! apply; then
+            rollback
+            exit 1
+          fi
+          for attempt in 1 2 3 4 5; do
+            if healthy; then
+              echo "All three hosts passed the origin checks."
+              echo "Backup: $backup"
+              exit 0
+            fi
+            sleep 2
+          done
+          rollback
+          exit 1
+          REMOTE
+          for host in tariq-fahrdienst.de tariq-taxizentrale.de app.tariq-fahrdienst.de; do
+            for path in / /api/health; do
+              result=$(curl --silent --show-error --max-time 12 --retry 2 -o /dev/null -w '%{http_code}' "https://$host$path")
+              echo "https://$host$path HTTP $result"
+              test "$result" = 200
+            done
+          done
