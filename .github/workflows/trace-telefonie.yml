@@ -27,6 +27,10 @@ jobs:
           host=telefonie.tariq-itconsulting.de
           proxy=fahrschulpilot-caddy-1
           curl -sS --resolve "$host:443:127.0.0.1" --max-time 8 -o /dev/null -w 'Origin HTTPS %{http_code}\n' "https://$host/"
+          curl -sS --max-time 6 -o /dev/null -w 'Telefonie localhost HTTP %{http_code}\n' http://127.0.0.1:3095/
+          docker inspect --format '{{.Name}} {{range $n,$v := .NetworkSettings.Networks}}{{$n}} {{end}}' "$proxy" tariq-telefonie-telefonie-web-1
+          docker exec "$proxy" wget -T 6 -S -O /dev/null http://tariq-telefonie-telefonie-web-1:3095/ 2>&1 | head -10
+          docker exec "$proxy" grep -n -i telefonie /etc/caddy/Caddyfile || true
           docker ps -a --filter name=telefonie --format '{{.Names}} {{.Status}} {{.Ports}}'
           docker exec "$proxy" caddy adapt --config /etc/caddy/Caddyfile 2>/dev/null | python3 -c '
           import json,sys
