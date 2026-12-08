@@ -1,0 +1,46 @@
+name: Trace Telefonie
+on:
+  push:
+    branches: [diagnose/public-website-502]
+    paths: ['.github/workflows/trace-telefonie.yml']
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trace public ingress
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.HETZNER_SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.HETZNER_HOST }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          host=telefonie.tariq-itconsulting.de
+          getent ahosts "$host" | awk '{print $1}' | sort -u
+          curl -sS -o /dev/null --max-time 10 -w 'Public HTTPS %{http_code}\n' "https://$host/" || true
+          ssh -i ~/.ssh/deploy_key "fpadmin@$SSH_HOST" 'bash -s' <<'REMOTE'
+          host=telefonie.tariq-itconsulting.de
+          proxy=fahrschulpilot-caddy-1
+          curl -sS --resolve "$host:443:127.0.0.1" --max-time 8 -o /dev/null -w 'Origin HTTPS %{http_code}\n' "https://$host/"
+          docker ps -a --filter name=telefonie --format '{{.Names}} {{.Status}} {{.Ports}}'
+          docker exec "$proxy" caddy adapt --config /etc/caddy/Caddyfile 2>/dev/null | python3 -c '
+          import json,sys
+          def walk(x, matched=False):
+              if isinstance(x,dict):
+                  matched=matched or any("telefonie.tariq-itconsulting.de" in m.get("host",[]) for m in x.get("match",[]))
+                  if matched and x.get("handler")=="reverse_proxy":
+                      for upstream in x.get("upstreams",[]): print(upstream["dial"])
+                  for v in x.values(): walk(v,matched)
+              if isinstance(x,list):
+                  for v in x: walk(v,matched)
+          walk(json.load(sys.stdin))
+          ' | while read -r upstream; do
+            echo "Upstream: $upstream"
+            docker exec "$proxy" wget -T 6 -S -O /dev/null --header "Host: $host" "http://$upstream/" 2>&1 | head -10
+          done
+          REMOTE
