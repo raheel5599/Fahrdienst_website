@@ -1,0 +1,102 @@
+name: Restore Telefonie HTTPS
+on:
+  push:
+    branches: [diagnose/public-website-502]
+    paths: ['.github/workflows/restore-telefonie-https.yml']
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trace public ingress
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.HETZNER_SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.HETZNER_HOST }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key "fpadmin@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          host=telefonie.tariq-itconsulting.de
+          proxy=fahrschulpilot-caddy-1
+          upstream=tariq-telefonie-telefonie-web-1:3095
+          config=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/etc/caddy/Caddyfile"}}{{.Source}}{{end}}{{end}}' "$proxy")
+          test "$config" = /opt/fahrschulpilot/deployment/hetzner/Caddyfile
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          admin=()
+          if ! test -r "$config" || ! test -w "$config" || ! test -w "$(dirname "$config")"; then
+            sudo -n true
+            admin=(sudo -n)
+          fi
+          check_session() {
+            python3 -c 'import json,sys; assert json.load(sys.stdin)["authenticated"] is False'
+          }
+          docker exec "$proxy" wget -T 6 -qO- --header "Host: $host" "http://$upstream/api/session" | check_session
+          test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 6 http://127.0.0.1:3095/api/pbx/routing)" = 401
+          "${admin[@]}" cat "$config" > "$temp/old"
+          if grep -Fq "$host" "$temp/old"; then
+            echo "Telefonie route already exists; checking it."
+          else
+            cp "$temp/old" "$temp/new"
+            printf '\n' >> "$temp/new"
+            cat >> "$temp/new" <<'CADDY'
+          # TARIQ Telefonie – verwaltet von raheel5599/telefonie
+          telefonie.tariq-itconsulting.de {
+            encode zstd gzip
+            header {
+              Strict-Transport-Security "max-age=31536000; includeSubDomains"
+              X-Content-Type-Options "nosniff"
+              X-Frame-Options "DENY"
+              Referrer-Policy "strict-origin-when-cross-origin"
+              -Server
+            }
+            reverse_proxy tariq-telefonie-telefonie-web-1:3095
+          }
+          CADDY
+            docker exec -i -w /etc/caddy "$proxy" caddy validate --config - --adapter caddyfile < "$temp/new" >/dev/null 2>&1
+            "${admin[@]}" cmp -s "$config" "$temp/old"
+            backup="$config.telefonie-$(date -u +%Y%m%d-%H%M%S).bak"
+            "${admin[@]}" cp -p "$config" "$backup"
+          fi
+          apply() {
+            docker exec "$proxy" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 ||
+              docker restart "$proxy" >/dev/null
+          }
+          rollback() {
+            if test -n "${backup:-}"; then
+              "${admin[@]}" tee "$config" < "$backup" >/dev/null
+              apply
+              echo "Restored previous Caddy configuration."
+            fi
+          }
+          if test -n "${backup:-}"; then
+            if ! "${admin[@]}" tee "$config" < "$temp/new" >/dev/null || ! apply; then
+              rollback
+              exit 1
+            fi
+          fi
+          for i in {1..15}; do
+            if curl -fsS --resolve "$host:443:127.0.0.1" --max-time 5 "https://$host/api/session" 2>/dev/null | check_session 2>/dev/null &&
+               curl -fsS --resolve "$host:443:127.0.0.1" --max-time 5 -o /dev/null "https://$host/" &&
+               test "$(curl -fsS --resolve app.tariq-fahrdienst.de:443:127.0.0.1 --max-time 5 -o /dev/null -w '%{http_code}' https://app.tariq-fahrdienst.de/)" = 200; then
+              echo "Telefonie HTTPS and unauthenticated session verified on origin."
+              if test -n "${backup:-}"; then echo "Backup: $backup"; fi
+              exit 0
+            fi
+            sleep 4
+          done
+          rollback
+          exit 1
+          REMOTE
+          base=https://telefonie.tariq-itconsulting.de
+          curl -fsS -o /dev/null --max-time 12 --retry 2 -w 'Telefonie public HTTPS %{http_code}\n' "$base/"
+          curl -fsS --max-time 12 "$base/api/session" | python3 -c 'import json,sys; assert json.load(sys.stdin)["authenticated"] is False; print("Public session requires sign-in.")'
+          status=$(curl -sS --max-time 12 -o /dev/null -w '%{http_code}' "$base/api/pbx/routing")
+          echo "Public PBX administration HTTP $status"
+          test "$status" = 401
