@@ -13,7 +13,7 @@ tag=$(date -u +%Y%m%d%H%M%S%N)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
-cp index.html seo.css rehafahrten.html robots.txt sitemap.xml impressum.html datenschutz.html styles.css app.js logo.svg fahrdienst-hero.jpg "$stage/"
+cp index.html krankenfahrten-florstadt.html krankenfahrten-altenstadt.html krankenfahrten-reichelsheim.html krankenfahrten-niddatal.html krankenfahrten-friedberg.html krankenfahrten-bad-nauheim.html dialysefahrten.html rollstuhlfahrten.html seo.css rehafahrten.html robots.txt sitemap.xml impressum.html datenschutz.html styles.css app.js logo.svg fahrdienst-hero.jpg "$stage/"
 cp -R assets "$stage/"
 chmod -R a+rX "$stage"
 
