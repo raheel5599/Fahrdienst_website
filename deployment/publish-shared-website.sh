@@ -13,7 +13,7 @@ tag=$(date -u +%Y%m%d%H%M%S%N)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
-cp index.html styles.css app.js logo.svg fahrdienst-hero.jpg "$stage/"
+cp index.html impressum.html datenschutz.html styles.css app.js logo.svg fahrdienst-hero.jpg "$stage/"
 cp -R assets "$stage/"
 chmod -R a+rX "$stage"
 
